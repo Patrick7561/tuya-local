@@ -8,7 +8,6 @@ https://github.com/codetheweb/tuyapi/issues/31.
 """
 
 import logging
-from errno import ENOENT
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST
@@ -36,14 +35,12 @@ from .services import async_setup_services
 _LOGGER = logging.getLogger(__name__)
 NOT_FOUND = "Configuration file for %s not found"
 
-
 def replace_unique_ids(entity_entry, device_id, conf_file, replacements):
     """Update the unique id of an entry based on a table of replacements."""
     old_id = entity_entry.unique_id
     platform = entity_entry.entity_id.split(".", 1)[0]
     for suffix, new_suffix in replacements.items():
         if old_id.endswith(suffix):
-            # If the entity still exists in the config, do not migrate
             for e in conf_file.all_entities():
                 if e.unique_id(device_id) == old_id:
                     return None
@@ -65,7 +62,6 @@ def replace_unique_ids(entity_entry, device_id, conf_file, replacements):
                     )
                 }
 
-
 def get_device_unique_id(entry: ConfigEntry):
     """Get the unique id for the device from the config entry."""
     return (
@@ -73,7 +69,6 @@ def get_device_unique_id(entry: ConfigEntry):
         or entry.data.get(CONF_DEVICE_CID)
         or entry.data.get(CONF_DEVICE_ID)
     )
-
 
 def cleanup_failed_device(hass: HomeAssistant, device_id: str):
     """Drop cached device objects left behind by failed setup."""
@@ -88,14 +83,12 @@ def cleanup_failed_device(hass: HomeAssistant, device_id: str):
         if api.parent:
             api.parent.set_socketPersistent(False)
 
-
 async def async_migrate_entry(hass, entry: ConfigEntry):
     """Migrate to latest config format."""
 
     CONF_TYPE_AUTO = "auto"
 
     if entry.version == 1:
-        # Removal of Auto detection.
         config = {**entry.data, **entry.options, "name": entry.title}
         if config[CONF_TYPE] == CONF_TYPE_AUTO:
             device = await hass.async_add_executor_job(
@@ -105,10 +98,11 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
             )
             config[CONF_TYPE] = await device.async_inferred_type()
             if config[CONF_TYPE] is None:
-                raise KeyError(
-                    f"Unable to determine type for device {config[CONF_DEVICE_ID]}"
+                _LOGGER.error(
+                    "Unable to determine type for device %s",
+                    config[CONF_DEVICE_ID],
                 )
-
+                return False
         hass.config_entries.async_update_entry(
             entry,
             data={
@@ -120,12 +114,8 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         )
 
     if entry.version == 2:
-        # CONF_TYPE is not configurable, move from options to main config.
         config = {**entry.data, **entry.options, "name": entry.title}
         opts = {**entry.options}
-        # Ensure type has been migrated.  Some users are reporting errors which
-        # suggest it was removed completely.  But that is probably due to
-        # overwriting options without CONF_TYPE.
         if config.get(CONF_TYPE, CONF_TYPE_AUTO) == CONF_TYPE_AUTO:
             device = await hass.async_add_executor_job(
                 setup_device,
@@ -134,10 +124,11 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
             )
             config[CONF_TYPE] = await device.async_inferred_type()
             if config[CONF_TYPE] is None:
-                raise KeyError(
-                    f"Unable to determine type for device {config[CONF_DEVICE_ID]}"
+                _LOGGER.error(
+                    "Unable to determine type for device %s",
+                    config[CONF_DEVICE_ID],
                 )
-
+                return False
         opts.pop(CONF_TYPE, None)
         hass.config_entries.async_update_entry(
             entry,
@@ -152,16 +143,12 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         )
 
     if entry.version == 3:
-        # Migrate to filename based config_type, to avoid needing to
-        # parse config files to find the right one.
         config = {**entry.data, **entry.options, "name": entry.title}
         config_yaml = await hass.async_add_executor_job(
             get_config,
             config[CONF_TYPE],
         )
         config_type = config_yaml.config_type
-
-        # Special case for kogan_switch.  Consider also v2.
         if config_type == "smartplugv1":
             device = await hass.async_add_executor_job(
                 setup_device,
@@ -183,18 +170,17 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         )
 
     if entry.version <= 5:
-        # Migrate unique ids of existing entities to new format
         old_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(NOT_FOUND, entry.data[CONF_TYPE])
+            return False
 
         @callback
         def update_unique_id(entity_entry):
-            """Update the unique id of an entity entry."""
             for e in conf_file.all_entities():
                 if e.entity == entity_entry.platform:
                     break
@@ -218,8 +204,6 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, version=6)
 
     if entry.version <= 8:
-        # Deprecated entities are removed, trim the config back to required
-        # config only
         conf = {**entry.data, **entry.options}
         hass.config_entries.async_update_entry(
             entry,
@@ -234,7 +218,6 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         )
 
     if entry.version <= 9:
-        # Added protocol_version, default to auto
         conf = {**entry.data, **entry.options}
         hass.config_entries.async_update_entry(
             entry,
@@ -266,18 +249,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         )
 
     if entry.version <= 11:
-        # Migrate unique ids of existing entities to new format
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id12(entity_entry):
-            """Update the unique id of an entity entry."""
             old_id = entity_entry.unique_id
             platform = entity_entry.entity_id.split(".", 1)[0]
             for e in conf_file.all_entities():
@@ -308,23 +293,22 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, version=12)
 
     if entry.version <= 12:
-        # Migrate unique ids of existing entities to new format taking into
-        # account device_class if name is missing.
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13(entity_entry):
-            """Update the unique id of an entity entry."""
             old_id = entity_entry.unique_id
             platform = entity_entry.entity_id.split(".", 1)[0]
-            # if unique_id ends with platform name, then this may have
-            # changed with the addition of device_class.
             if old_id.endswith(platform):
                 for e in conf_file.all_entities():
                     if e.entity == platform and not e.name:
@@ -364,22 +348,21 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, version=13)
 
     if entry.version == 13 and entry.minor_version < 2:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_2(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
-                # special meaning of None to handle _full and _empty variants
                 "binary_sensor_tank": None,
                 "binary_sensor_tank_full_or_missing": "binary_sensor_tank_full",
                 "binary_sensor_water_tank_full": "binary_sensor_tank_full",
@@ -408,20 +391,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=2)
 
     if entry.version == 13 and entry.minor_version < 3:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_3(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "light_front_display": "light_display",
                 "light_lcd_brightness": "light_display",
@@ -459,7 +442,6 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
     if entry.version == 13 and entry.minor_version < 4:
         conf = entry.data | entry.options
         conf_type = conf[CONF_TYPE]
-        # Duolicate config removal - make sure the correct one is used
         if conf_type == "ble-yl01_waterquality_tester":
             conf_type = "ble_yl01_watertester"
 
@@ -471,20 +453,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         )
 
     if entry.version == 13 and entry.minor_version < 5:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_5(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "number_countdown": "number_timer",
                 "select_countdown": "select_timer",
@@ -497,20 +479,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         await async_migrate_entries(hass, entry.entry_id, update_unique_id13_5)
 
     if entry.version == 13 and entry.minor_version < 6:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_6(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "switch_sleep_mode": "switch_sleep",
                 "switch_sleep_timer": "switch_sleep",
@@ -534,20 +516,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=6)
 
     if entry.version == 13 and entry.minor_version < 7:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_7(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "sensor_charger_state": "sensor_status",
             }
@@ -557,20 +539,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=7)
 
     if entry.version == 13 and entry.minor_version < 8:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_8(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "sensor_forward_energy": "sensor_energy_consumed",
                 "sensor_total_forward_energy": "sensor_energy_consumed",
@@ -604,20 +586,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=8)
 
     if entry.version == 13 and entry.minor_version < 9:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_9(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "number_delay_time": "number_delay",
             }
@@ -627,20 +609,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=9)
 
     if entry.version == 13 and entry.minor_version < 10:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_10(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "switch_disturb_switch": "switch_do_not_disturb",
                 "number_temperature_correction": "number_temperature_calibration",
@@ -654,9 +636,6 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=10)
 
     if entry.version == 13 and entry.minor_version < 12:
-        # at some point HA stopped populating unique_id for device entries,
-        # and our migrations have been using the wrong value. Migration
-        # to correct that
         unique_id = entry.unique_id
         device_id = get_device_unique_id(entry)
         if unique_id is None:
@@ -667,16 +646,8 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
 
         @callback
         def update_unique_id3_12(entity_entry):
-            """Update the unique id of badly migrated entities."""
             old_id = entity_entry.unique_id
             if old_id.startswith("None-"):
-                # new_id = f"{device_id}-{old_id[5:]}"
-                # return {
-                #     "new_unique_id": new_id,
-                # }
-                # Rather than update, delete the bogus entities, as HA will
-                # recreate them correctly, and maybe already has so duplicates
-                # could result if they are migrated.
                 registry = async_get_entity_registry(hass)
                 registry.async_remove(entity_entry.entity_id)
 
@@ -684,20 +655,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=12)
 
     if entry.version == 13 and entry.minor_version < 13:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_13(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "switch_flip": "switch_flip_image",
                 "number_feed": "number_manual_feed",
@@ -709,22 +680,21 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         await async_migrate_entries(hass, entry.entry_id, update_unique_id13_13)
         hass.config_entries.async_update_entry(entry, minor_version=13)
 
-    # 13.14 was botched, so repeat as 13.15
     if entry.version == 13 and entry.minor_version < 15:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_15(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "sensor_filter_lifetime": "sensor_filter_life",
                 "sensor_filter": "sensor_filter_life",
@@ -753,20 +723,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         await async_migrate_entries(hass, entry.entry_id, update_unique_id13_15)
         hass.config_entries.async_update_entry(entry, minor_version=15)
     if entry.version == 13 and entry.minor_version < 16:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_16(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "switch_beep": "switch_sound",
                 "switch_mute": "switch_sound",
@@ -780,20 +750,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=16)
 
     if entry.version == 13 and entry.minor_version < 17:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_17(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "sensor_light_intensity": "sensor_illuminance",
                 "sensor_rain": "sensor_precipitation",
@@ -810,20 +780,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=17)
 
     if entry.version == 13 and entry.minor_version < 18:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_18(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "sensor_air_temperature": "sensor_ambient_temperature",
                 "sensor_current_temperature": "sensor_temperature",
@@ -834,20 +804,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=18)
 
     if entry.version == 13 and entry.minor_version < 19:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_19(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "fan_fan_with_presets": "fan_air_purifier",
                 "fan_purifier": "fan_air_purifier",
@@ -864,20 +834,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=19)
 
     if entry.version == 13 and entry.minor_version < 20:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_20(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "select_nightvision": "select_night_vision",
                 "switch_timer_set": "switch_timer",
@@ -892,20 +862,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=20)
 
     if entry.version == 13 and entry.minor_version < 21:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_21(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "switch_motion_enable": "switch_motion_detection",
                 "switch_motion_sensing": "switch_motion_detection",
@@ -917,15 +887,12 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=21)
 
     if entry.version == 13 and entry.minor_version < 22:
-        # A child device ID is only unique within its gateway. Scope it by the
-        # parent device ID so children on separate gateways can coexist.
         old_device_id = get_device_unique_id(entry)
         new_device_id = get_device_id(entry.data)
         if old_device_id != new_device_id:
 
             @callback
             def update_gateway_scoped_unique_id(entity_entry):
-                """Scope entity identities by the parent gateway."""
                 if entity_entry.unique_id.startswith(old_device_id):
                     return {
                         "new_unique_id": entity_entry.unique_id.replace(
@@ -936,7 +903,6 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
             await async_migrate_entries(
                 hass, entry.entry_id, update_gateway_scoped_unique_id
             )
-            # ensure the device entry itself is updated to the new ID
             dr = async_get_device_registry(hass)
             device_entry = dr.async_get_device(identifiers={(DOMAIN, old_device_id)})
             if device_entry:
@@ -948,20 +914,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=22)
 
     if entry.version == 13 and entry.minor_version < 23:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_23(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "sensor_sd_card": "sensor_sd_status",
                 "sensor_sd_card_status": "sensor_sd_status",
@@ -977,20 +943,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=23)
 
     if entry.version == 13 and entry.minor_version < 24:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_24(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "sensor_inlet_water_temperature": "sensor_inlet_temperature",
                 "sensor_water_inlet_temperature": "sensor_inlet_temperature",
@@ -1003,20 +969,20 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         hass.config_entries.async_update_entry(entry, minor_version=24)
 
     if entry.version == 13 and entry.minor_version < 25:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
         device_id = get_device_unique_id(entry)
         conf_file = await hass.async_add_executor_job(
             get_config,
             entry.data[CONF_TYPE],
         )
         if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
+            _LOGGER.error(
+                NOT_FOUND,
+                entry.data[CONF_TYPE],
+            )
+            return False
 
         @callback
         def update_unique_id13_25(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
             replacements = {
                 "binary_sensor_water_flow_switch": "binary_sensor_water_flow",
                 "binary_sensor_flow": "binary_sensor_water_flow",
@@ -1026,32 +992,7 @@ async def async_migrate_entry(hass, entry: ConfigEntry):
         await async_migrate_entries(hass, entry.entry_id, update_unique_id13_25)
         hass.config_entries.async_update_entry(entry, minor_version=25)
 
-    if entry.version == 13 and entry.minor_version < 26:
-        # Migrate unique ids of existing entities to new id taking into
-        # account translation_key, and standardising naming
-        device_id = get_device_unique_id(entry)
-        conf_file = await hass.async_add_executor_job(
-            get_config,
-            entry.data[CONF_TYPE],
-        )
-        if conf_file is None:
-            raise FileNotFoundError(ENOENT, NOT_FOUND, entry.data[CONF_TYPE])
-
-        @callback
-        def update_unique_id13_26(entity_entry):
-            """Update the unique id of an entity entry."""
-            # Standardistion of entity naming to use translation_key
-            replacements = {
-                "climate": "climate_fireplace",
-                "climate_heater": "climate_fireplace",
-            }
-            return replace_unique_ids(entity_entry, device_id, conf_file, replacements)
-
-        await async_migrate_entries(hass, entry.entry_id, update_unique_id13_26)
-        hass.config_entries.async_update_entry(entry, minor_version=26)
-
     return True
-
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     device_id = get_device_id(entry.data)
@@ -1059,9 +1000,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         "Setting up entry for device: %s",
         device_id,
     )
-    # Start background LAN rediscovery so a device that changes IP (e.g. after a
-    # DHCP lease change) is relocated and reconnected without manual
-    # reconfiguration. Safe to call repeatedly; only one sweeper is started.
     await async_start_discovery(hass)
     config = {**entry.data, **entry.options, "name": entry.title}
     try:
@@ -1095,7 +1033,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
     return True
 
-
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
     device_id = get_device_id(entry.data)
     _LOGGER.debug("Unloading entry for device: %s", device_id)
@@ -1125,7 +1062,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
     await async_delete_device(hass, config)
     domain_data.pop(device_id, None)
 
-    # Stop the shared rediscovery sweeper once the last device is gone.
     remaining = [
         e
         for e in hass.config_entries.async_entries(DOMAIN)
@@ -1135,7 +1071,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
         async_stop_discovery(hass)
 
     return True
-
 
 async def async_update_entry(hass: HomeAssistant, entry: ConfigEntry):
     _LOGGER.debug("Updating entry for device: %s", get_device_id(entry.data))

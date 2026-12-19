@@ -1,7 +1,7 @@
 """
 Setup for different kinds of Tuya lock devices
+lock.py = TuyaLocalLock d'origine + Factory
 """
-
 import logging
 from base64 import b64encode
 from secrets import randbelow
@@ -16,37 +16,62 @@ from .helpers.device_config import TuyaEntityConfig
 
 _LOGGER = logging.getLogger(__name__)
 
-# Remote Code unlocking protocol: 8 digit code set when paired by
-# remote_no_pd_setkey (typically dp 60), user can obtain by
-# eavesdropping cloud unlock messages.
-# Format in case this command can be supported outside of pairing process:
-# Request: Validity (1 byte 0 or 1), Member ID (2 bytes),
-#  Start time (4 byte unixtime), End time (4 byte unixtime),
-#  Usable times (2 bytes, 0=infinite), Key (8 bytes ASCII)
-
-# Same 8 digit ASCII code used along with binary member ID to generate
-# unlock command with remote_no_dp_key (typically dp 61)
-# Locking usually possible without code, but remote_no_dp_key seems
-# to also support locking with code.
-
-# Request: action (1 byte), Member (2 bytes 0-100), code (8 bytes ASCII),
-#    source (2 bytes)
 CODE_LOCK = 0x00
 CODE_UNLOCK = 0x01
-
 CODE_SRC_UNKNOWN = 0x0000
 CODE_SRC_APP = 0x0001
 CODE_SRC_VOICE = 0x0002
 
-# Reply: status (1 byte), Member ID (2 bytes 1 - 100)
-CODE_REPLY_SUCCESS = 0x00
-CODE_REPLY_FAIL = 0x01
-CODE_REPLY_PWD_ERROR = 0x02
-CODE_REPLY_TIMEOUT = 0x03
-CODE_REPLY_OUTOFHOURS = 0x04
-CODE_REPLY_WRONGCODE = 0x05
-CODE_REPLY_DOUBLELOCKED = 0x06
+# Anti-double : si HA appelle setup 2 fois, on ne recree pas
+_CREATED_LOCKS = set()
 
+# Import DoorLock depuis l'autre fichier, sans circularité
+try:
+    from .door_lock import DoorLock
+    _LOGGER.info("lock.py: DoorLock importé OK")
+except Exception as e:
+    DoorLock = None
+    _LOGGER.error("lock.py: DoorLock non importé: %s", e)
+
+DOORLOCK_NAMES = (
+    "door lock no pwd",
+    "door lock with pwd",
+    "create pwd guest",
+    "delete pwd guest",
+    "creat pwd guest",
+)
+
+def _is_doorlock_config(device, config):
+    try:
+        name = str(getattr(config, "name", "") or "").lower()
+        config_id = str(getattr(config, "config_id", "") or "").lower()
+        for n in DOORLOCK_NAMES:
+            if n in name or n in config_id:
+                return True
+        if "porte" in name or "maison" in name:
+            return False
+    except Exception:
+        pass
+    return False
+
+def LockFactory(device: TuyaLocalDevice, config: TuyaEntityConfig):
+    try:
+        dev_id = getattr(device, "id", None) or getattr(device, "device_id", None) or str(device)
+        cfg_name = str(getattr(config, "name", "") or "").lower()
+        key = (str(dev_id), cfg_name)
+    except Exception:
+        key = None
+    if key is not None:
+        if key in _CREATED_LOCKS:
+            _LOGGER.warning("lock.py: doublon ignoré pour %s", cfg_name)
+            return None
+        _CREATED_LOCKS.add(key)
+
+    if DoorLock is not None and _is_doorlock_config(device, config):
+        _LOGGER.info("lock.py: utilisation DoorLock pour %s", getattr(config, "name", "?"))
+        return DoorLock(device, config)
+    _LOGGER.info("lock.py: utilisation TuyaLocalLock pour %s", getattr(config, "name", "?"))
+    return TuyaLocalLock(device, config)
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
     config = {**config_entry.data, **config_entry.options}
@@ -55,20 +80,13 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
         async_add_entities,
         config,
         "lock",
-        TuyaLocalLock,
+        LockFactory,
     )
 
-
 class TuyaLocalLock(TuyaLocalEntity, LockEntity):
-    """Representation of a Tuya Wi-Fi connected lock."""
+    """Representation of a Tuya Wi-Fi connected lock - class d'origine."""
 
     def __init__(self, device: TuyaLocalDevice, config: TuyaEntityConfig):
-        """
-        Initialise the lock.
-        Args:
-          device (TuyaLocalDevice): The device API instance.
-          config (TuyaEntityConfig): The configuration for this entity.
-        """
         super().__init__()
         dps_map = self._init_begin(device, config)
         self._lock_dp = dps_map.pop("lock", None)
@@ -91,6 +109,8 @@ class TuyaLocalLock(TuyaLocalEntity, LockEntity):
         self._approve_unlock_dp = dps_map.pop("approve_unlock", None)
         self._code_unlock_dp = dps_map.pop("code_unlock", None)
         self._set_code_dp = dps_map.pop("set_unlock_code", None)
+        self._req_intercom_dp = dps_map.pop("request_intercom", None)
+        self._approve_intercom_dp = dps_map.pop("approve_intercom", None)
         self._jam_dp = dps_map.pop("jammed", None)
         self._init_end(dps_map)
         if self._open_dp and not self._open_dp.readonly:
@@ -98,7 +118,6 @@ class TuyaLocalLock(TuyaLocalEntity, LockEntity):
 
     @property
     def is_locked(self):
-        """Return the a boolean representing whether the lock is locked."""
         lock = None
         if self._lock_state_dp:
             lock = self._lock_state_dp.get_value(self._device)
@@ -139,7 +158,6 @@ class TuyaLocalLock(TuyaLocalEntity, LockEntity):
 
     @property
     def code_format(self):
-        """Return the code format of the lock."""
         if self._code_unlock_dp and not self._set_code_dp:
             return r".{8}"
         return None
@@ -172,106 +190,73 @@ class TuyaLocalLock(TuyaLocalEntity, LockEntity):
         }.items():
             by = self.unlocker_id(dp, desc)
             if by:
-                # clear non-persistent dps immediately on reporting, instead
-                # of waiting for the next poll, to make the lock more responsive
-                # to multiple attempts
                 if not dp.persist:
                     self._device._cached_state.pop(dp.id, None)
                 return by
 
     async def async_lock(self, **kwargs):
-        """Lock the lock."""
         if self._lock_dp and not self._lock_dp.readonly:
-            _LOGGER.info("%s locking", self._config.config_id)
             await self._lock_dp.async_set_value(self._device, True)
         elif self._code_unlock_dp and self._set_code_dp:
             code = "%08d" % randbelow(100000000)
             setting = self.build_code_set_msg(code)
-            msg = self.build_code_unlock_msg(
-                CODE_LOCK, member_id=7, code=code, source=CODE_SRC_UNKNOWN
-            )
-            _LOGGER.info("%s locking with random code", self._config.config_id)
-            await self._device.async_set_properties(
-                {
-                    self._set_code_dp.id: setting,
-                    self._code_unlock_dp.id: msg,
-                }
-            )
+            msg = self.build_code_unlock_msg(CODE_LOCK, member_id=7, code=code, source=CODE_SRC_UNKNOWN)
+            await self._device.async_set_properties({self._set_code_dp.id: setting, self._code_unlock_dp.id: msg})
         elif self._code_unlock_dp:
             code = kwargs.get("code")
             if not code:
                 raise ValueError("Code required to lock")
-            msg = self.build_code_unlock_msg(
-                CODE_LOCK, member_id=1, code=code, source=CODE_SRC_UNKNOWN
-            )
-            _LOGGER.info("%s locking with code", self._config.config_id)
+            msg = self.build_code_unlock_msg(CODE_LOCK, member_id=1, code=code, source=CODE_SRC_UNKNOWN)
             await self._code_unlock_dp.async_set_value(self._device, msg)
         else:
             raise NotImplementedError()
 
     async def async_unlock(self, **kwargs):
-        """Unlock the lock."""
-        if self._code_unlock_dp and self._set_code_dp:
+        if self._lock_dp and not self._lock_dp.readonly:
+            await self._lock_dp.async_set_value(self._device, False)
+        elif self._code_unlock_dp and self._set_code_dp:
             code = "%08d" % randbelow(100000000)
             setting = self.build_code_set_msg(code)
-            msg = self.build_code_unlock_msg(
-                CODE_UNLOCK, member_id=7, code=code, source=CODE_SRC_UNKNOWN
-            )
-            _LOGGER.info("%s locking with random code", self._config.config_id)
-            await self._device.async_set_properties(
-                {
-                    self._set_code_dp.id: setting,
-                    self._code_unlock_dp.id: msg,
-                }
-            )
+            msg = self.build_code_unlock_msg(CODE_UNLOCK, member_id=7, code=code, source=CODE_SRC_UNKNOWN)
+            await self._device.async_set_properties({self._set_code_dp.id: setting, self._code_unlock_dp.id: msg})
         elif self._code_unlock_dp:
             code = kwargs.get("code")
             if not code:
                 raise ValueError("Code required to unlock")
-            msg = self.build_code_unlock_msg(
-                CODE_UNLOCK, member_id=1, code=code, source=CODE_SRC_UNKNOWN
-            )
-            _LOGGER.info("%s unlocking with code", self._config.config_id)
+            msg = self.build_code_unlock_msg(CODE_UNLOCK, member_id=1, code=code, source=CODE_SRC_UNKNOWN)
             await self._code_unlock_dp.async_set_value(self._device, msg)
-        elif self._lock_dp and not self._lock_dp.readonly:
-            _LOGGER.info("%s unlocking", self._config.config_id)
-            await self._lock_dp.async_set_value(self._device, False)
         elif self._approve_unlock_dp:
             if self._req_unlock_dp and not self._req_unlock_dp.get_value(self._device):
                 raise TimeoutError()
-            _LOGGER.info("%s approving unlock", self._config.config_id)
             await self._approve_unlock_dp.async_set_value(self._device, True)
+        elif self._approve_intercom_dp:
+            if self._req_intercom_dp and not self._req_intercom_dp.get_value(self._device):
+                raise TimeoutError()
+            await self._approve_intercom_dp.async_set_value(self._device, True)
         else:
             raise NotImplementedError()
 
     async def async_open(self, **kwargs):
-        """Open the door latch."""
         if self._open_dp:
-            _LOGGER.info("%s opening", self._config.config_id)
             await self._open_dp.async_set_value(self._device, True)
 
     def build_code_unlock_msg(self, action, member_id, code, source=CODE_SRC_UNKNOWN):
-        """Generate the unlock code message."""
         if len(code) != 8 or not code.isascii():
             raise ValueError("Code must be 8 ASCII characters")
         msg = bytearray()
         msg.append(action)
         msg += member_id.to_bytes(2, "big")
         msg += code.encode("ascii")
-        msg += source.to_bytes(2, "big")
-        # msg += b"\x00"  # ordinary user (0x01 is admin)
         return b64encode(msg).decode("utf-8")
 
     def build_code_set_msg(self, code):
-        """Generate the set code message."""
         if len(code) != 8 or not code.isascii():
             raise ValueError("Code must be 8 ASCII characters")
         validity = int(time())
         msg = bytearray()
-        msg += (7).to_bytes(3, "big")  # valid + member ID
-        # start and end times. 5 minute allowance each way for clock drift
+        msg += (7).to_bytes(3, "big")
         msg += (validity - 300).to_bytes(4, "big")
         msg += (validity + 300).to_bytes(4, "big")
-        msg += (1).to_bytes(2, "big")  # usable times
+        msg += (1).to_bytes(2, "big")
         msg += code.encode("ascii")
         return b64encode(msg).decode("utf-8")
