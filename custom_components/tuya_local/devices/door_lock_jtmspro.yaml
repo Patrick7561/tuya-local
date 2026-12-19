@@ -1,0 +1,251 @@
+name: Smart Lock Zigbee (jtmspro)
+products:
+  - id: srptwvak
+    manufacturer: Tuya Wishome
+    model_id: TY0A01_TYST12_srptwvak
+    model: jtmspro
+  - id: srptwvak
+    manufacturer: Basic WFZIG Panel
+    model_id: srptwvak
+    model: jtmspro  
+    
+entities:
+  - entity: lock
+    name: "Door Lock no Pwd"
+    dps:
+     - id: 22
+       type: boolean
+       name: unlock_remote
+     - id: 48
+       type: string
+       name: unlock_no_pwd
+     - id: 49
+       type: string
+       name: unlock_valid_pwd
+   
+  - entity: lock
+    name: "Door Lock with Pwd"
+    dps:
+      - id: 22
+        type: boolean
+        name: unlock_remote
+      - id: 21
+        type: string
+        name: unlock_with_password
+        
+  - entity: lock
+    name: "Create Pwd Guest"
+    dps:
+      - id: 24
+        type: string
+        name: create_pwd_guest
+        
+  - entity: lock
+    name: "Delete Pwd Guest"
+    dps:
+      - id: 25
+        type: string
+        name: delete_pwd_guest
+        
+# Door Lock with Pwd        
+# id 21 -> input_text.code_porte: code dévérouillage
+# 
+# Create Code Guest
+# id 24 -> input_text.temp_code: code porte invité
+#       -> input_datetime.temp_date_debut: heure debut code invité
+#       -> input_datetime.temp_date_fin: heure fin code invité
+#       -> input_text.temp_name: Nom de l'utilisateur
+#-------------------------------------------------------------------------------     
+
+  - entity: sensor
+    name: "Unlock Finger"
+    category: diagnostic
+    icon: "mdi:fingerprint"
+    force_update: true
+    dps:
+      - id: 1
+        type: integer
+        name: sensor
+        optional: true
+        persist: true
+
+  - entity: sensor
+    name: "Unlock Password"
+    category: diagnostic
+    icon: "mdi:dialpad"
+    force_update: true
+    dps:
+      - id: 2
+        type: integer
+        name: sensor
+        optional: true
+        persist: true
+     
+  - entity: sensor
+    name: "Unlock Guest"
+    category: diagnostic
+    icon: "mdi:dialpad"
+    force_update: true
+    dps:
+      - id: 3
+        type: integer
+        name: sensor
+        category: diagnostic
+        icon: "mdi:clock-outline"
+        optional: true
+        persist: true
+
+  - entity: sensor
+    name: "Unlock Card"
+    category: diagnostic
+    icon: "mdi:card-account-details"
+    force_update: true
+    dps:
+      - id: 5
+        type: integer
+        name: sensor
+        optional: true
+        persist: true
+        
+  - entity: sensor
+    name: "Unlock Face"
+    category: diagnostic
+    icon: "mdi:face-recognition"
+    force_update: true
+    dps:
+      - id: 6
+        type: integer
+        name: sensor
+        optional: true
+        persist: true
+        
+  - entity: sensor
+    name: "Unlock Remote"
+    category: diagnostic
+    icon: "mdi:cellphone-key"
+    force_update: true
+    dps:
+      - id: 41
+        type: integer
+        name: sensor
+        optional: true
+        persist: true
+        
+
+  - entity: event
+    name: "Alarm"
+    force_update: true
+    dps:
+      - id: 9
+        type: string
+        name: event
+        icon: "mdi:alert-circle"
+        optional: true
+        persist: true
+        mapping:
+          - dps_val: wrong_finger
+            value: Wrong Finger
+          - dps_val: wrong_password
+            value: Wrong Password
+          - dps_val: wrong_card
+            value: Wrong Card
+          - dps_val: wrong_face
+            value: Wrong Face
+          - dps_val: tongue_bad
+            value: Tongue Bad
+          - dps_val: too_hot
+            value: Too Hot
+          - dps_val: unclosed_time
+            value: Unclosed Time
+          - dps_val: tongue_not_out
+            value: Tongue Not Out
+          - dps_val: pry
+            value: Pry
+          - dps_val: key_in
+            value: Key In
+          - dps_val: low_battery
+            value: Low Battery
+          - dps_val: power_off
+            value: Power Off
+          - dps_val: shock
+            value: Shock
+          - dps_val: defense
+            value: Defense
+          - dps_val: wrong_unlock
+            value: Wrong Unlock
+   
+
+  - entity: sensor
+    name: battery
+    class: battery
+    dps:
+      - id: 10
+        type: integer
+        optional: true
+        name: sensor
+        unit: "%"
+        persist: true
+        
+  - entity: event
+    name: Doorbell
+    force_update: true
+    dps:
+      - id: 14
+        type: boolean
+        name: event
+        optional: true
+        persist: true
+        mapping:
+          - dps_val: true
+            value: ring
+          - dps_val: false
+            value: "null"
+
+  - entity: event
+    name: "Open Door"
+    persist: true
+    dps:
+      - id: 8
+        type: boolean
+        name: event
+        mapping:
+          - dps_val: true
+            value: open
+          - dps_val: false
+            value: close
+            
+  - entity: event
+    name: "Open Remote"
+    dps:
+      - id: 22
+        type: boolean
+        name: event
+        optional: true
+        persist: true
+        mapping:
+          - dps_val: true
+            value: open
+          - dps_val: false
+            value: close
+
+  - entity: event
+    name: Alarme
+    persist: true
+    force_update: true
+    dps:
+      - id: 35
+        type: boolean
+        name: event
+        optional: true
+        mapping:
+          - dps_val: true
+            value: hijack
+          - dps_val: false
+            value: "null"
+            
+
+
+
+
+   
+           
